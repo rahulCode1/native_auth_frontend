@@ -22,8 +22,6 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 const WEB_CLIENT_ID =
   process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID ||
   "702115483866-34qb2su64dprl4bvm9lmbkbt94qf82p5.apps.googleusercontent.com";
-const BACKEND_URL = process.env.EXPO_PUBLIC_BACKEND_URL;
-const SESSION_CHECK_TIMEOUT_MS = 5000;
 
 const parseStoredUser = (raw) => {
   if (!raw) return null;
@@ -45,82 +43,21 @@ export default function App() {
     checkSavedUser();
   }, []);
 
-  const clearStoredSession = async () => {
-    await AsyncStorage.multiRemove(["auth_token", "user_data"]);
-    setUser(null);
-  };
-
   const checkSavedUser = async () => {
     try {
-      const [token, savedUserRaw] = await Promise.all([
-        AsyncStorage.getItem("auth_token"),
-        AsyncStorage.getItem("user_data"),
-      ]);
+      const savedUserRaw = await AsyncStorage.getItem("user_data");
       const cachedUser = parseStoredUser(savedUserRaw);
-
-      if (!token) {
-        if (savedUserRaw) {
-          await AsyncStorage.removeItem("user_data");
-        }
-        return;
-      }
-
-      if (!BACKEND_URL) {
-        if (cachedUser) {
-          setUser(cachedUser);
-        }
-        return;
-      }
-
-      const controller = new AbortController();
-      const timeoutId = setTimeout(
-        () => controller.abort(),
-        SESSION_CHECK_TIMEOUT_MS,
-      );
-
-      let response;
-      try {
-        response = await fetch(`${BACKEND_URL}/api/auth/me`, {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-          signal: controller.signal,
-        });
-      } finally {
-        clearTimeout(timeoutId);
-      }
-
-      if (response.ok) {
-        const data = await response.json();
-        await AsyncStorage.setItem("user_data", JSON.stringify(data.user));
-        setUser(data.user);
-      } else if (response.status === 401 || response.status === 404) {
-        await clearStoredSession();
-      } else if (cachedUser) {
-        setUser(cachedUser);
-      }
-    } catch (e) {
-      console.log("Error verifying saved user:", e);
-      const cachedUser = parseStoredUser(
-        await AsyncStorage.getItem("user_data").catch(() => null),
-      );
       if (cachedUser) {
         setUser(cachedUser);
       }
+    } catch (e) {
+      console.log("Error reading saved user:", e);
     } finally {
       setLoading(false);
     }
   };
 
   const handleGoogleSignIn = async () => {
-    if (!BACKEND_URL) {
-      Alert.alert(
-        "Configuration Error",
-        "EXPO_PUBLIC_BACKEND_URL is not configured.",
-      );
-      return;
-    }
-
     try {
       setLoading(true);
       await GoogleSignin.hasPlayServices();
@@ -134,25 +71,23 @@ export default function App() {
         return;
       }
 
+      const googleUser = signInResult.data?.user;
       const idToken = signInResult.data?.idToken;
-      if (!idToken) {
-        Alert.alert("Error", "Could not get ID Token from Google");
+      if (!googleUser || !idToken) {
+        Alert.alert("Error", "Could not get user info or ID Token from Google");
         return;
       }
 
-      const response = await fetch(`${BACKEND_URL}/api/auth/google`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ idToken }),
-      });
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.message || "Backend login failed");
-      }
+      const loggedInUser = {
+        id: googleUser.id,
+        name: googleUser.name || googleUser.givenName || googleUser.email,
+        email: googleUser.email,
+        avatar: googleUser.photo || "",
+      };
 
-      await AsyncStorage.setItem("auth_token", data.token);
-      await AsyncStorage.setItem("user_data", JSON.stringify(data.user));
-      setUser(data.user);
+      await AsyncStorage.setItem("user_data", JSON.stringify(loggedInUser));
+      setUser(loggedInUser);
+      Alert.alert("Success", "User logged in successfully!");
     } catch (error) {
       if (isErrorWithCode(error)) {
         if (error.code === statusCodes.SIGN_IN_CANCELLED) {
@@ -178,7 +113,8 @@ export default function App() {
       try {
         await GoogleSignin.signOut();
       } finally {
-        await clearStoredSession();
+        await AsyncStorage.multiRemove(["auth_token", "user_data"]);
+        setUser(null);
       }
     } catch (error) {
       Alert.alert("Error", "Failed to sign out");
@@ -196,6 +132,7 @@ export default function App() {
           {user.avatar ? (
             <Image source={{ uri: user.avatar }} style={styles.avatar} />
           ) : null}
+          <Text style={styles.successBadge}>Login Successful</Text>
           <Text style={styles.title}>Welcome, {user.name}!</Text>
           <Text style={styles.email}>{user.email}</Text>
 
@@ -239,6 +176,16 @@ const styles = StyleSheet.create({
     height: 80,
     borderRadius: 40,
     marginBottom: 12,
+  },
+  successBadge: {
+    backgroundColor: "#dcfce7",
+    color: "#166534",
+    fontSize: 13,
+    fontWeight: "bold",
+    paddingVertical: 4,
+    paddingHorizontal: 12,
+    borderRadius: 999,
+    marginBottom: 10,
   },
   title: {
     fontSize: 20,
